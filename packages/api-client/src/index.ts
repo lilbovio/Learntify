@@ -35,63 +35,82 @@ export class ApiError extends Error {
   }
 }
 
-async function read(response: Response): Promise<unknown> {
-  const body: unknown = await response.json();
+type ResponseSchema<T> = {
+  safeParse(value: unknown): { success: true; data: T } | { success: false };
+};
+
+async function read<T = unknown>(response: Response, schema?: ResponseSchema<T>): Promise<T> {
+  const text = await response.text();
+  let body: unknown = null;
+  if (text.length > 0) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      throw new ApiError('INVALID_RESPONSE', response.status);
+    }
+  }
   if (!response.ok) {
     const error = apiErrorSchema.safeParse(body);
     throw new ApiError(error.success ? error.data.error.code : 'INVALID_RESPONSE', response.status);
   }
-  return body;
+  if (!schema) return body as T;
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) throw new ApiError('INVALID_RESPONSE', response.status);
+  return parsed.data;
 }
 
 export function createApiClient(fetcher: typeof fetch = fetch) {
   return {
     async attemptHistory(lessonId: string, signal?: AbortSignal) {
-      return attemptHistorySchema.parse(
+      return (
         await read(
           await fetcher(
             '/api/v1/practice/history/' + encodeURIComponent(lessonId),
             signal ? { signal } : {},
           ),
-        ),
+          attemptHistorySchema,
+        )
       ).data;
     },
     async saveAttempt(input: PracticeAttemptInput) {
-      return practiceSavedSchema.parse(
+      return (
         await read(
           await fetcher('/api/v1/practice/attempts', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(practiceAttemptSchema.parse(input)),
           }),
-        ),
+          practiceSavedSchema,
+        )
       ).data;
     },
     async practiceProgress(signal?: AbortSignal) {
-      return practiceProgressSchema.parse(
-        await read(await fetcher('/api/v1/practice/progress', signal ? { signal } : {})),
+      return (
+        await read(
+          await fetcher('/api/v1/practice/progress', signal ? { signal } : {}),
+          practiceProgressSchema,
+        )
       ).data;
     },
     async socialProviders() {
-      return socialProvidersResponseSchema.parse(
-        await read(await fetcher('/api/auth/social-providers')),
+      return (
+        await read(await fetcher('/api/auth/social-providers'), socialProvidersResponseSchema)
       ).providers;
     },
     async socialConnections() {
-      return socialProvidersResponseSchema.parse(
-        await read(await fetcher('/api/auth/social-connections')),
+      return (
+        await read(await fetcher('/api/auth/social-connections'), socialProvidersResponseSchema)
       ).providers;
     },
     async startSocial(action: 'sign-in' | 'link', provider: 'google' | 'github', locale: Locale) {
-      const result = socialRedirectSchema.parse(
-        await read(
-          await fetcher('/api/auth/social/' + action, {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(socialRequestSchema.parse({ provider, locale })),
-          }),
-        ),
+      const result = await read(
+        await fetcher('/api/auth/social/' + action, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(socialRequestSchema.parse({ provider, locale })),
+        }),
+        socialRedirectSchema,
       );
       const url = new URL(result.url);
       const expected = provider === 'google' ? 'accounts.google.com' : 'github.com';
@@ -100,43 +119,45 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
       return result.url;
     },
     async revokeOtherSessions() {
-      return revokeSessionsResponseSchema.parse(
-        await read(
-          await fetcher('/api/auth/revoke-other-sessions', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: '{}',
-          }),
-        ),
+      await read(
+        await fetcher('/api/auth/revoke-other-sessions', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        }),
+        revokeSessionsResponseSchema,
       );
     },
     async deleteAccount(confirmation: string) {
-      return deleteAccountResponseSchema.parse(
-        await read(
-          await fetcher('/api/auth/delete-user', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(deleteAccountSchema.parse({ confirmation })),
-          }),
-        ),
+      return read(
+        await fetcher('/api/auth/delete-user', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(deleteAccountSchema.parse({ confirmation })),
+        }),
+        deleteAccountResponseSchema,
       );
     },
     async getPreferences(signal?: AbortSignal) {
-      return preferencesResponseSchema.parse(
-        await read(await fetcher('/api/v1/preferences', signal ? { signal } : {})),
+      return (
+        await read(
+          await fetcher('/api/v1/preferences', signal ? { signal } : {}),
+          preferencesResponseSchema,
+        )
       ).data;
     },
     async savePreferences(input: LearningPreferences) {
-      return preferencesResponseSchema.parse(
+      return (
         await read(
           await fetcher('/api/v1/preferences', {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(preferencesSchema.parse(input)),
           }),
-        ),
+          preferencesResponseSchema,
+        )
       ).data;
     },
     async openDraft(
@@ -145,7 +166,7 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
       kind: 'notes' | 'code' = 'notes',
       expectedAccountId?: string,
     ) {
-      return draftResponseSchema.parse(
+      return (
         await read(
           await fetcher('/api/v1/drafts/open', {
             method: 'POST',
@@ -157,12 +178,13 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
               ...(expectedAccountId ? { expectedAccountId } : {}),
             }),
           }),
-        ),
+          draftResponseSchema,
+        )
       ).data;
     },
     async getDraft(id: string) {
-      return draftResponseSchema.parse(
-        await read(await fetcher('/api/v1/drafts/' + encodeURIComponent(id))),
+      return (
+        await read(await fetcher('/api/v1/drafts/' + encodeURIComponent(id)), draftResponseSchema)
       ).data;
     },
     async saveDraft(input: {
@@ -172,19 +194,23 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
       operationId: string;
     }) {
       const { id, ...body } = input;
-      return savedDraftResponseSchema.parse(
+      return (
         await read(
           await fetcher('/api/v1/drafts/' + encodeURIComponent(id), {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           }),
-        ),
+          savedDraftResponseSchema,
+        )
       ).data;
     },
     async capabilities(signal?: AbortSignal) {
-      return capabilitiesResponseSchema.parse(
-        await read(await fetcher('/api/v1/capabilities', signal ? { signal } : {})),
+      return (
+        await read(
+          await fetcher('/api/v1/capabilities', signal ? { signal } : {}),
+          capabilitiesResponseSchema,
+        )
       ).data;
     },
     async currentAccount(signal?: AbortSignal) {
@@ -193,7 +219,7 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
         ...(signal ? { signal } : {}),
       });
       if (response.status === 401) return null;
-      return accountResponseSchema.parse(await read(response)).data;
+      return (await read(response, accountResponseSchema)).data;
     },
     async requestSignIn(
       email: string,
@@ -238,14 +264,14 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
     },
     async listLessons(locale: Locale, signal?: AbortSignal) {
       const response = await fetcher('/api/v1/lessons?locale=' + locale, signal ? { signal } : {});
-      return lessonListResponseSchema.parse(await read(response)).data;
+      return (await read(response, lessonListResponseSchema)).data;
     },
     async getLesson(id: string, locale: Locale, signal?: AbortSignal) {
       const response = await fetcher(
         '/api/v1/lessons/' + encodeURIComponent(id) + '?locale=' + locale,
         signal ? { signal } : {},
       );
-      return lessonResponseSchema.parse(await read(response)).data;
+      return (await read(response, lessonResponseSchema)).data;
     },
     async predict(id: string, locale: Locale, lessonVersion: number, choiceId: string) {
       const response = await fetcher('/api/v1/lessons/' + encodeURIComponent(id) + '/predictions', {
@@ -253,7 +279,7 @@ export function createApiClient(fetcher: typeof fetch = fetch) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ locale, lessonVersion, choiceId }),
       });
-      return predictionResponseSchema.parse(await read(response)).data;
+      return (await read(response, predictionResponseSchema)).data;
     },
   };
 }
